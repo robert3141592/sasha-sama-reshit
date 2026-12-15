@@ -2,18 +2,27 @@
 const $=id=>document.getElementById(id), canvas=$('game'),ctx=canvas.getContext('2d');
 const storage={get(k,f){try{return JSON.parse(localStorage.getItem(k))??f}catch{return f}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
 let state=new GameState(CONFIG,storage.get('sasha-save',{})),settings=Object.assign({music:true,volume:.35,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches},storage.get('sasha-settings',{}));
-const audio=new Audio();audio.preload='none';audio.loop=true;audio.volume=settings.volume;audio.setAttribute('playsinline','');audio.src=CONFIG.music;
+const audio=$('musicAudio');audio.volume=settings.volume;
 let musicAvailable=true,audioReady=false,started=false,paused=false,modal=true,dialog=null,onDialogEnd=null,typing=0,dialogIndex=0,last=0,t=0,camera=0,moving=false,dir=1,toastUntil=0,hugUntil=0,hugCallback=null,celebrateUntil=0,saveTime=0;
 let viewH=600,near=null,keys=new Set(),touches=new Map(),lastFocus=null;
 function save(){storage.set('sasha-save',state.save())}function saveSettings(){storage.set('sasha-settings',settings)}
 let musicStatus='idle';
-function updateMusicUI(){const b=$('musicToggle');if(!b)return;b.disabled=false;b.hidden=false;b.textContent=musicStatus==='loading'?'♫ Загрузка музыки…':!musicAvailable?'♫ Повторить загрузку музыки':!audio.paused?'♫ Выключить музыку':!started?'♫ Музыка после «Начать»':'♫ Включить музыку';b.setAttribute('aria-pressed',String(!audio.paused));let note=$('musicNote');if(!note){note=document.createElement('p');note.id='musicNote';note.className='tiny';note.setAttribute('role','status');b.after(note)}note.textContent=!musicAvailable?'Пока гуляем в тишине. Можно попробовать загрузить музыку ещё раз.':musicStatus==='blocked'?'Нажми «Включить музыку», чтобы разрешить звук.':''}
-audio.addEventListener('error',()=>{musicAvailable=false;musicStatus='error';audioReady=false;audio.pause();updateMusicUI()});
-audio.addEventListener('canplay',()=>{audioReady=true});
-audio.addEventListener('playing',()=>{musicStatus='playing';musicAvailable=true;updateMusicUI()});
-audio.addEventListener('pause',()=>{if(musicStatus!=='error')musicStatus='idle';updateMusicUI()});
-function playMusic(retry=false){if(!settings.music||!started||paused||document.hidden)return;if(retry||audio.error){musicAvailable=true;audio.src=CONFIG.music;audio.load()}musicStatus='loading';updateMusicUI();const attempt=audio.play();if(attempt)attempt.catch(error=>{audioReady=false;if(error.name==='AbortError')return;if(error.name==='NotAllowedError'){musicStatus='blocked';announce('Нажми ♫ вверху, чтобы включить музыку.')}else{musicStatus='error';musicAvailable=false}updateMusicUI()})}
-function toggleMusic(){if(!started){settings.music=!settings.music;saveSettings();updateMusicUI();$('musicNote').textContent=settings.music?'Музыка начнётся после нажатия «Начать».':'Музыка выключена.';return}if(!audio.paused){settings.music=false;audio.pause();saveSettings();updateMusicUI()}else{settings.music=true;if(settings.volume===0){settings.volume=.35;audio.volume=settings.volume;if($('volume'))$('volume').value=String(settings.volume)}saveSettings();playMusic(!musicAvailable)}}
+const musicPlayer=new GardenMusic(audio,CONFIG.music,()=>settings.music&&started&&!paused&&!document.hidden,state=>{musicStatus=state;musicAvailable=state!=='error';audioReady=state==='playing';updateMusicUI()});
+function updateMusicUI(){
+ const interrupted=['blocked','interrupted','error'].includes(musicStatus),waiting=['loading','buffering'].includes(musicStatus),playing=musicStatus==='playing'&&!audio.paused;
+ const retry=$('musicResume');if(retry)retry.hidden=!(settings.music&&started&&!paused&&interrupted);
+ const b=$('musicToggle');if(!b)return;b.disabled=false;b.hidden=false;
+ b.textContent=waiting?'♫ Загружается · нажми для выключения':playing?'♫ Выключить музыку':!started?(settings.music?'♫ Музыка после «Начать»':'♫ Музыка выключена'):paused?'♫ Музыка после «Продолжить»':interrupted?'♫ Вернуть музыку':'♫ Включить музыку';
+ b.setAttribute('aria-pressed',String(playing));let note=$('musicNote');if(!note){note=document.createElement('p');note.id='musicNote';note.className='tiny';note.setAttribute('role','status');b.after(note)}note.textContent=interrupted?'Музыка прервалась. Нажми «Вернуть музыку» или продолжай играть — попробуем восстановить звук.':'';
+}
+function playMusic(retry=false){return musicPlayer.play(retry)}
+function toggleMusic(){
+ if(!started||paused){settings.music=!settings.music;saveSettings();updateMusicUI();$('musicNote').textContent=settings.music?'Музыка продолжится после начала прогулки.':'Музыка выключена.';return}
+ if((musicStatus==='playing'&&!audio.paused)||['loading','buffering'].includes(musicStatus)){settings.music=false;musicPlayer.suspend();saveSettings();updateMusicUI();return}
+ settings.music=true;if(settings.volume===0){settings.volume=.35;audio.volume=settings.volume;if($('volume'))$('volume').value=String(settings.volume)}saveSettings();musicPlayer.recover();
+}
+$('musicResume').onclick=()=>musicPlayer.recover();
+for(const event of ['touchend','pointerup','keydown'])document.addEventListener(event,e=>musicPlayer.fromGesture(e),{passive:true});
 function clearInput(){keys.clear();touches.clear();moving=false}
 function showPanel(html){clearInput();modal=true;lastFocus=document.activeElement;$('overlay').hidden=false;$('panel').innerHTML=html;requestAnimationFrame(()=>{updateMusicUI();const b=$('panel').querySelector('button:not([hidden]):not(:disabled),input:not(:disabled)');b?.focus({preventScroll:true})})}
 function closePanel(){modal=false;$('overlay').hidden=true;lastFocus?.focus?.({preventScroll:true})}
@@ -21,7 +30,7 @@ function announce(text){$('toast').textContent=text;toastUntil=t+4}
 function intro(){showPanel(`<div class="eyebrow">ОТ РОБЕРТА · ДЛЯ САШИ</div><canvas id="introArt" class="intro-art" width="400" height="155"></canvas><h1 id="panelTitle">Саша<br>сама решит</h1><p>${CONFIG.subtitle}</p><p class="tiny">Вечерний сад, девять гранатов<br>и один человек, который тебя ждёт.</p><button id="start" class="primary">${state.collected.size?'Продолжить прогулку':'Начать'} <span aria-hidden="true">↗</span></button><p class="tiny">3–5 минут · без спешки · со всей любовью</p>`);drawIntro();pixelHeading($('panelTitle'),['САША','САМА РЕШИТ'],4);$('start').onclick=()=>{started=true;paused=false;closePanel();playMusic();announce(state.collected.size?'Сад помнит твою прогулку':'Подойди к Роберту у зеркала. Кнопка ✧ — поговорить.')}}
 function showSettings(){showPanel(`<div class="eyebrow">КАК ТЕБЕ УДОБНО</div><h2 id="panelTitle">Настроение сада</h2><button id="musicToggle" class="secondary" ${musicAvailable?'':'disabled'}>${musicAvailable?(settings.music?'♫ Музыка включена':'♫ Включить музыку'):'Тихий сад · без музыки'}</button><label class="setting">Громкость<input id="volume" type="range" min="0" max="1" step="0.01" value="${settings.volume}" aria-label="Громкость музыки"></label><label class="setting">Меньше анимации<input id="reduce" type="checkbox" ${settings.reduced?'checked':''}></label><p class="tiny">Стрелки или WASD — идти.<br>E / пробел — взаимодействовать.<br>Нажми на диалог, чтобы сразу прочитать текст.</p><button id="settingsClose" class="primary">Вернуться</button>`);$('musicToggle').onclick=toggleMusic;$('volume').oninput=e=>{settings.volume=+e.target.value;audio.volume=settings.volume;saveSettings()};$('reduce').onchange=e=>{settings.reduced=e.target.checked;saveSettings()};$('settingsClose').onclick=()=>{if(!started)intro();else if(paused)pauseMenu();else closePanel()};updateMusicUI()}
 function pauseMenu(){showPanel('<div class="eyebrow">Я ПОДОЖДУ</div><h2 id="panelTitle">Наш маленький<br>перерыв</h2><p>Сад никуда не торопится.</p><button id="resume" class="primary">Продолжить</button>');$('resume').onclick=()=>{paused=false;closePanel();playMusic()}}
-function pause(){if(!started)return;paused=true;audio.pause();clearInput();save();pauseMenu()}
+function pause(){if(!started)return;paused=true;musicPlayer.suspend();clearInput();save();pauseMenu()}
 function talk(lines,cb){clearInput();dialog=lines;dialogIndex=0;typing=0;onDialogEnd=cb;$('dialog').hidden=false;renderDialog()}
 function renderDialog(){if(!dialog)return;const [who,line]=dialog[dialogIndex];$('speaker').textContent=who||'Вечерний сад';$('dialogText').textContent=line.slice(0,Math.floor(typing));$('nextDialog').textContent=typing<line.length?'Прочитать сразу':'Дальше ↗'}
 function advanceDialog(){if(!dialog)return;const line=dialog[dialogIndex][1];if(typing<line.length){typing=line.length;renderDialog();return}if(++dialogIndex<dialog.length){typing=settings.reduced?dialog[dialogIndex][1].length:0;renderDialog()}else{dialog=null;$('dialog').hidden=true;const cb=onDialogEnd;onDialogEnd=null;cb?.()}}
@@ -36,7 +45,7 @@ $('interact').onpointerdown=e=>{e.preventDefault();interact()};$('interact').onc
 document.querySelectorAll('[data-dir]').forEach(b=>{b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);touches.set(e.pointerId,b.dataset.dir)};b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{touches.delete(e.pointerId)}});
 const map={ArrowUp:'up',KeyW:'up',ArrowDown:'down',KeyS:'down',ArrowLeft:'left',KeyA:'left',ArrowRight:'right',KeyD:'right'};
 document.addEventListener('keydown',e=>{if(e.target.matches('input'))return;if(map[e.code]&&!modal){e.preventDefault();keys.add(map[e.code])}if((e.code==='KeyE'||e.code==='Space')&&!modal){e.preventDefault();if(!e.repeat)interact()}if(e.code==='Escape'&&!modal)pause()});document.addEventListener('keyup',e=>keys.delete(map[e.code]));
-document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});window.addEventListener('blur',pause);window.addEventListener('pagehide',()=>{save();audio.pause();clearInput()});$('pauseButton').onclick=pause;$('settingsButton').onclick=showSettings;
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});window.addEventListener('blur',clearInput);window.addEventListener('pagehide',()=>{if(started)pause();else{save();clearInput()}});window.addEventListener('pageshow',e=>{if(e.persisted&&started)pause()});$('pauseButton').onclick=pause;$('settingsButton').onclick=showSettings;
 document.addEventListener('contextmenu',e=>{if(e.target.closest('#controls,canvas'))e.preventDefault()});
 // A small local palette, drawn on an integer grid. No personal photos are shipped.
 function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(Math.round(x),Math.round(y),w,h)}
