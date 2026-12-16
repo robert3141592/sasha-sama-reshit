@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), canvas=$('game'),ctx=canvas.getContext('2d');
 const storage={get(k,f){try{return JSON.parse(localStorage.getItem(k))??f}catch{return f}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
-const roses={x:304,y:557,letter:'Любимая Саша, ты это видишь, если еще раз играла, я знал что тебе будет приятно, увидеть что то новенькое, наслаждайся)',reference:'Леди и Бродяга - 0:47:30'};
+const roses={x:150,y:1188,letter:'Любимая Саша, ты это видишь, если еще раз играла, я знал что тебе будет приятно, увидеть что то новенькое, наслаждайся)',reference:'Леди и Бродяга - 0:47:30'};
 const savedWalk=storage.get('sasha-save',null);
 let returnVisit=storage.get('sasha-walk-started',false)===true || savedWalk!==null;
 let state=new GameState(CONFIG,savedWalk??{}),settings=Object.assign({music:true,volume:.35,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches},storage.get('sasha-settings',{}));
